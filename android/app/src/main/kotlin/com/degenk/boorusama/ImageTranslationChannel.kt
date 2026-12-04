@@ -2,6 +2,7 @@ package com.degenk.boorusama
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.os.Build
@@ -198,6 +199,57 @@ class ImageTranslationChannel(
             )
 
             if (blocks.isEmpty()) {
+                val nano = geminiNanoTranslator
+                if (preferredEngine != "offlineTranslator" &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    nano?.isAvailable() == true
+                ) {
+                    val discovered = try {
+                        nano.discoverAndTranslate(
+                            bitmap = bitmap,
+                            targetLanguageTag = targetLanguage,
+                            targetLanguageName = targetLanguageName,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Gemini Nano discovery fallback failed", e)
+                        emptyList()
+                    }
+                    if (discovered.isNotEmpty()) {
+                        val pageHasKana = discovered.any { it.originalText.any(::isKana) }
+                        val discoveredBlocks = mutableListOf<Map<String, Any?>>()
+                        for (item in discovered) {
+                            val sourceLang = identifyLanguage(
+                                text = item.originalText,
+                                fallbackLang = null,
+                                pageHasKana = pageHasKana,
+                            )
+                            val isVertical = item.height > item.width * 1.35 &&
+                                item.originalText.any(::isCjkOrKanaOrHangul)
+                            discoveredBlocks.add(
+                                mapOf(
+                                    "left" to item.left.coerceIn(0.0, 1.0),
+                                    "top" to item.top.coerceIn(0.0, 1.0),
+                                    "width" to item.width.coerceIn(0.0, 1.0),
+                                    "height" to item.height.coerceIn(0.0, 1.0),
+                                    "originalText" to item.originalText,
+                                    "translatedText" to item.translatedText,
+                                    "sourceLanguage" to sourceLang,
+                                    "isVertical" to isVertical,
+                                ),
+                            )
+                        }
+                        return mapOf(
+                            "engine" to "geminiNano",
+                            "targetLanguage" to targetLanguage,
+                            "imageWidth" to imageWidth,
+                            "imageHeight" to imageHeight,
+                            "blocks" to discoveredBlocks,
+                        )
+                    }
+                }
+
                 val defaultEngine = if (preferredEngine == "offlineTranslator") {
                     "mlKitTranslate"
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -385,13 +437,188 @@ class ImageTranslationChannel(
     }
 
     private suspend fun runOcr(bitmap: Bitmap): List<OcrBlock> {
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
         val candidates = mutableListOf<OcrCandidate>()
+        val origWidth = bitmap.width
+        val origHeight = bitmap.height
 
+        // Pass 1: full original image
+        recognizePass(
+            passBitmap = bitmap,
+            origWidth = origWidth,
+            origHeight = origHeight,
+            offsetXInPass = 0,
+            offsetYInPass = 0,
+            scaleX = 1f,
+            scaleY = 1f,
+            synthetic = false,
+            scoreOffset = 0f,
+            out = candidates,
+        )
+
+        // Pass 2: 2x2 overlapping tiles of original image for small/sparse bubbles
+        if (origWidth >= MIN_TILE_SOURCE_SIDE && origHeight >= MIN_TILE_SOURCE_SIDE) {
+            runTiledPasses(
+                source = bitmap,
+                origWidth = origWidth,
+                origHeight = origHeight,
+                scaleX = 1f,
+                scaleY = 1f,
+                synthetic = false,
+                scoreOffset = -0.05f,
+                out = candidates,
+            )
+        }
+
+        // Pass 3: inverted high-contrast full image for white/outlined glyphs on dark scenes
+        val invertedBitmap = createInvertedContrastBitmap(bitmap, MAX_STYLED_OCR_DIMENSION)
+        try {
+            val invScaleX = origWidth.toFloat() / invertedBitmap.width.toFloat()
+            val invScaleY = origHeight.toFloat() / invertedBitmap.height.toFloat()
+            recognizePass(
+                passBitmap = invertedBitmap,
+                origWidth = origWidth,
+                origHeight = origHeight,
+                offsetXInPass = 0,
+                offsetYInPass = 0,
+                scaleX = invScaleX,
+                scaleY = invScaleY,
+                synthetic = true,
+                scoreOffset = -0.25f,
+                out = candidates,
+            )
+        } finally {
+            invertedBitmap.recycle()
+        }
+
+        // Pass 4 & 5: chroma-stroke isolation (full + 2x2 overlapping tiles) for colored SFX
+        val chromaBitmap = createChromaStrokeBitmap(bitmap, MAX_STYLED_OCR_DIMENSION)
+        try {
+            val chromaScaleX = origWidth.toFloat() / chromaBitmap.width.toFloat()
+            val chromaScaleY = origHeight.toFloat() / chromaBitmap.height.toFloat()
+            recognizePass(
+                passBitmap = chromaBitmap,
+                origWidth = origWidth,
+                origHeight = origHeight,
+                offsetXInPass = 0,
+                offsetYInPass = 0,
+                scaleX = chromaScaleX,
+                scaleY = chromaScaleY,
+                synthetic = true,
+                scoreOffset = -0.25f,
+                out = candidates,
+            )
+
+            if (chromaBitmap.width >= MIN_TILE_SOURCE_SIDE && chromaBitmap.height >= MIN_TILE_SOURCE_SIDE) {
+                runTiledPasses(
+                    source = chromaBitmap,
+                    origWidth = origWidth,
+                    origHeight = origHeight,
+                    scaleX = chromaScaleX,
+                    scaleY = chromaScaleY,
+                    synthetic = true,
+                    scoreOffset = -0.28f,
+                    out = candidates,
+                )
+            }
+        } finally {
+            chromaBitmap.recycle()
+        }
+
+        val rawCount = candidates.size
+        if (rawCount == 0) {
+            Log.i(TAG, "OCR completed: raw=0, kept=0")
+            return emptyList()
+        }
+
+        val sorted = candidates.sortedByDescending { it.score }
+        val kept = mutableListOf<OcrCandidate>()
+
+        for (candidate in sorted) {
+            val overlaps = kept.any { existing ->
+                rectIoU(existing.box, candidate.box) > 0.35 ||
+                    smallerOverlapRatio(existing.box, candidate.box) > 0.55
+            }
+            if (!overlaps) {
+                kept.add(candidate)
+            }
+        }
+
+        val pageHasKana = kept.any { candidate -> candidate.text.any(::isKana) }
+        Log.i(TAG, "OCR completed: raw=$rawCount, kept=${kept.size}, pageHasKana=$pageHasKana")
+
+        return kept
+            .sortedWith(compareBy<OcrCandidate> { it.box.top }.thenBy { it.box.left })
+            .map { candidate ->
+                val detectedLang = identifyLanguage(
+                    text = candidate.text,
+                    fallbackLang = candidate.recognizedLanguage,
+                    pageHasKana = pageHasKana,
+                )
+                OcrBlock(
+                    box = candidate.box,
+                    text = candidate.text,
+                    sourceLanguage = detectedLang,
+                    isVertical = candidate.isVertical,
+                )
+            }
+    }
+
+    private suspend fun runTiledPasses(
+        source: Bitmap,
+        origWidth: Int,
+        origHeight: Int,
+        scaleX: Float,
+        scaleY: Float,
+        synthetic: Boolean,
+        scoreOffset: Float,
+        out: MutableList<OcrCandidate>,
+    ) {
+        val tiles = buildOverlappingTiles(source.width, source.height)
+        for (tileRect in tiles) {
+            val tileBitmap = Bitmap.createBitmap(
+                source,
+                tileRect.left,
+                tileRect.top,
+                tileRect.width(),
+                tileRect.height(),
+            )
+            try {
+                recognizePass(
+                    passBitmap = tileBitmap,
+                    origWidth = origWidth,
+                    origHeight = origHeight,
+                    offsetXInPass = tileRect.left,
+                    offsetYInPass = tileRect.top,
+                    scaleX = scaleX,
+                    scaleY = scaleY,
+                    synthetic = synthetic,
+                    scoreOffset = scoreOffset,
+                    out = out,
+                )
+            } finally {
+                tileBitmap.recycle()
+            }
+        }
+    }
+
+    private suspend fun recognizePass(
+        passBitmap: Bitmap,
+        origWidth: Int,
+        origHeight: Int,
+        offsetXInPass: Int,
+        offsetYInPass: Int,
+        scaleX: Float,
+        scaleY: Float,
+        synthetic: Boolean,
+        scoreOffset: Float,
+        out: MutableList<OcrCandidate>,
+    ) {
+        val inputImage = InputImage.fromBitmap(passBitmap, 0)
         val recognizers = listOf(
             "ja" to japaneseRecognizer,
             "ko" to koreanRecognizer,
             "zh" to chineseRecognizer,
+            "latn" to latinRecognizer,
         )
 
         for ((scriptTag, recognizer) in recognizers) {
@@ -404,57 +631,127 @@ class ImageTranslationChannel(
             } ?: continue
 
             for (block in result.textBlocks) {
-                val candidate = buildCandidate(scriptTag, block)
-                if (candidate != null) candidates.add(candidate)
+                val candidate = buildCandidate(
+                    scriptTag = scriptTag,
+                    block = block,
+                    origWidth = origWidth,
+                    origHeight = origHeight,
+                    offsetXInPass = offsetXInPass,
+                    offsetYInPass = offsetYInPass,
+                    scaleX = scaleX,
+                    scaleY = scaleY,
+                    synthetic = synthetic,
+                    scoreOffset = scoreOffset,
+                )
+                if (candidate != null) out.add(candidate)
+            }
+        }
+    }
+
+    private fun buildOverlappingTiles(width: Int, height: Int): List<Rect> {
+        val xSplit = (width * 0.60f).roundToInt().coerceIn(1, width)
+        val xStart = (width * 0.40f).roundToInt().coerceIn(0, width - 1)
+        val ySplit = (height * 0.60f).roundToInt().coerceIn(1, height)
+        val yStart = (height * 0.40f).roundToInt().coerceIn(0, height - 1)
+
+        val candidates = listOf(
+            Rect(0, 0, xSplit, ySplit),
+            Rect(xStart, 0, width, ySplit),
+            Rect(0, yStart, xSplit, height),
+            Rect(xStart, yStart, width, height),
+        )
+        return candidates.filter { it.width() >= 64 && it.height() >= 64 }
+    }
+
+    private fun createInvertedContrastBitmap(bitmap: Bitmap, maxDimension: Int): Bitmap =
+        transformBitmapPixels(bitmap, maxDimension) { r, g, b, a ->
+            if (a < 32) {
+                Color.WHITE
+            } else {
+                val lum = (299 * r + 587 * g + 114 * b) / 1000
+                val inv = (255 - lum).coerceIn(0, 255)
+                Color.rgb(inv, inv, inv)
             }
         }
 
-        if (candidates.isEmpty()) {
-            val latinResult = try {
-                latinRecognizer.process(inputImage).awaitResult()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (latinResult != null) {
-                for (block in latinResult.textBlocks) {
-                    val candidate = buildCandidate("latn", block)
-                    if (candidate != null) candidates.add(candidate)
+    private fun createChromaStrokeBitmap(bitmap: Bitmap, maxDimension: Int): Bitmap =
+        transformBitmapPixels(bitmap, maxDimension) { r, g, b, a ->
+            if (a < 32) {
+                Color.WHITE
+            } else {
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val chroma = maxC - minC
+                val sat = if (maxC > 0) chroma.toFloat() / maxC.toFloat() else 0f
+                if (chroma >= 45 && sat >= 0.30f) {
+                    val shade = (255 - ((chroma - 35) * 255 / 110)).coerceIn(0, 255)
+                    Color.rgb(shade, shade, shade)
+                } else {
+                    Color.WHITE
                 }
             }
         }
 
-        if (candidates.isEmpty()) return emptyList()
+    private fun transformBitmapPixels(
+        bitmap: Bitmap,
+        maxDimension: Int,
+        transform: (r: Int, g: Int, b: Int, a: Int) -> Int,
+    ): Bitmap {
+        val maxSide = max(bitmap.width, bitmap.height)
+        val working = if (maxSide > maxDimension) {
+            val scale = maxDimension.toFloat() / maxSide.toFloat()
+            val targetWidth = max(1, (bitmap.width * scale).roundToInt())
+            val targetHeight = max(1, (bitmap.height * scale).roundToInt())
+            Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+        } else {
+            bitmap
+        }
 
-        val sorted = candidates.sortedByDescending { it.score }
-        val kept = mutableListOf<OcrCandidate>()
-
-        for (candidate in sorted) {
-            val overlaps = kept.any { existing ->
-                rectIoU(existing.box, candidate.box) > 0.45 ||
-                    smallerOverlapRatio(existing.box, candidate.box) > 0.65
-            }
-            if (!overlaps) {
-                kept.add(candidate)
+        val w = working.width
+        val h = working.height
+        val pixels = IntArray(w * h)
+        try {
+            working.getPixels(pixels, 0, w, 0, 0, w, h)
+        } finally {
+            if (working !== bitmap) {
+                working.recycle()
             }
         }
 
-        return kept
-            .sortedWith(compareBy<OcrCandidate> { it.box.top }.thenBy { it.box.left })
-            .map { candidate ->
-                val detectedLang = identifyLanguage(candidate.text, candidate.recognizedLanguage)
-                OcrBlock(
-                    box = candidate.box,
-                    text = candidate.text,
-                    sourceLanguage = detectedLang,
-                    isVertical = candidate.isVertical,
-                )
-            }
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val a = (p ushr 24) and 0xFF
+            val r = (p ushr 16) and 0xFF
+            val g = (p ushr 8) and 0xFF
+            val b = p and 0xFF
+            pixels[i] = transform(r, g, b, a)
+        }
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        return result
     }
 
-    private fun buildCandidate(scriptTag: String, block: Text.TextBlock): OcrCandidate? {
-        val box = block.boundingBox ?: return null
+    private fun buildCandidate(
+        scriptTag: String,
+        block: Text.TextBlock,
+        origWidth: Int,
+        origHeight: Int,
+        offsetXInPass: Int,
+        offsetYInPass: Int,
+        scaleX: Float,
+        scaleY: Float,
+        synthetic: Boolean,
+        scoreOffset: Float,
+    ): OcrCandidate? {
+        val rawBox = block.boundingBox ?: return null
+        if (rawBox.width() <= 0 || rawBox.height() <= 0) return null
+
+        val mappedLeft = ((rawBox.left + offsetXInPass) * scaleX).roundToInt().coerceIn(0, origWidth)
+        val mappedTop = ((rawBox.top + offsetYInPass) * scaleY).roundToInt().coerceIn(0, origHeight)
+        val mappedRight = ((rawBox.right + offsetXInPass) * scaleX).roundToInt().coerceIn(0, origWidth)
+        val mappedBottom = ((rawBox.bottom + offsetYInPass) * scaleY).roundToInt().coerceIn(0, origHeight)
+        val box = Rect(mappedLeft, mappedTop, mappedRight, mappedBottom)
         if (box.width() <= 0 || box.height() <= 0) return null
 
         val lines = block.lines
@@ -479,14 +776,24 @@ class ImageTranslationChannel(
             0.5f
         }
 
+        if (synthetic) {
+            val minConfidence = if (hasCjk) 0.32f else 0.40f
+            if (avgConfidence < minConfidence) return null
+            if (!hasCjk && joinedText.count { it.isLetter() } < 2 && avgConfidence < 0.65f) {
+                return null
+            }
+        }
+
         var kanaCount = 0
         var hangulCount = 0
         var hanziCount = 0
+        var latinCount = 0
         for (ch in joinedText) {
             when {
                 isKana(ch) -> kanaCount++
                 isHangul(ch) -> hangulCount++
                 isHanzi(ch) -> hanziCount++
+                ch in 'A'..'Z' || ch in 'a'..'z' -> latinCount++
             }
         }
 
@@ -495,9 +802,12 @@ class ImageTranslationChannel(
             "ja" -> if (kanaCount > 0) score += 2.0f
             "ko" -> if (hangulCount > 0) score += 2.0f
             "zh" -> if (hanziCount > 0 && kanaCount == 0 && hangulCount == 0) score += 0.5f
+            "latn" -> if (!hasCjk && latinCount > 0) score += 0.5f
         }
         if (scriptTag != "ja" && kanaCount > 0) score -= 1.0f
         if (scriptTag != "ko" && hangulCount > 0) score -= 1.0f
+        score += min(joinedText.length, 20) * 0.015f
+        score += scoreOffset
 
         val isVertical = box.height() > box.width() * 1.35f && hasCjk
 
@@ -510,7 +820,15 @@ class ImageTranslationChannel(
         )
     }
 
-    private suspend fun identifyLanguage(text: String, fallbackLang: String?): String? {
+    private suspend fun identifyLanguage(
+        text: String,
+        fallbackLang: String?,
+        pageHasKana: Boolean,
+    ): String? {
+        if (text.any(::isKana)) return "ja"
+        if (text.any(::isHangul)) return "ko"
+        if (pageHasKana && text.any(::isHanzi)) return "ja"
+
         val identified = try {
             languageIdentifier.identifyLanguage(text).awaitResult()
         } catch (e: CancellationException) {
@@ -527,8 +845,6 @@ class ImageTranslationChannel(
         }
 
         return when {
-            text.any(::isKana) -> "ja"
-            text.any(::isHangul) -> "ko"
             text.any(::isHanzi) -> "zh"
             text.any { it in 'A'..'Z' || it in 'a'..'z' } -> "en"
             else -> null
@@ -715,5 +1031,7 @@ class ImageTranslationChannel(
         private const val TAG = "ImageTranslationChannel"
         private const val CHANNEL_NAME = "image_translation"
         private const val MAX_OCR_IMAGE_DIMENSION = 2048
+        private const val MAX_STYLED_OCR_DIMENSION = 1400
+        private const val MIN_TILE_SOURCE_SIDE = 320
     }
 }
