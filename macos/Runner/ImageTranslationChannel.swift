@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import NaturalLanguage
@@ -20,6 +22,7 @@ import Translation
 final class ImageTranslationChannel: @unchecked Sendable {
   private static let channelName = "image_translation"
   private static let maxBatchSize = 10
+  private static let maxStyledOcrDimension = 1400
 
   private let channel: FlutterMethodChannel
 
@@ -276,9 +279,91 @@ final class ImageTranslationChannel: @unchecked Sendable {
     cgImage: CGImage,
     orientation: CGImagePropertyOrientation
   ) throws -> [OcrBlock] {
+    var allLines: [VisionLine] = []
+    let tileRegions: [CGRect] = [
+      CGRect(x: 0.0, y: 0.0, width: 0.6, height: 0.6),
+      CGRect(x: 0.4, y: 0.0, width: 0.6, height: 0.6),
+      CGRect(x: 0.0, y: 0.4, width: 0.6, height: 0.6),
+      CGRect(x: 0.4, y: 0.4, width: 0.6, height: 0.6),
+    ]
+
+    // Pass 1: full original image
+    allLines.append(
+      contentsOf: try performRecognizePass(
+        cgImage: cgImage,
+        orientation: orientation,
+        regionOfInterest: CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0),
+        isSynthetic: false,
+        scoreOffset: 0.0
+      )
+    )
+
+    // Pass 2: 2x2 overlapping tiles for small bubbles/text
+    for region in tileRegions {
+      allLines.append(
+        contentsOf: try performRecognizePass(
+          cgImage: cgImage,
+          orientation: orientation,
+          regionOfInterest: region,
+          isSynthetic: false,
+          scoreOffset: -0.05
+        )
+      )
+    }
+
+    // Pass 3: inverted high-contrast upright image for white/outlined text on dark backgrounds
+    if let invertedImage = makeInvertedContrastCGImage(from: cgImage, orientation: orientation) {
+      allLines.append(
+        contentsOf: try performRecognizePass(
+          cgImage: invertedImage,
+          orientation: .up,
+          regionOfInterest: CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0),
+          isSynthetic: true,
+          scoreOffset: -0.25
+        )
+      )
+    }
+
+    // Pass 4 & 5: chroma-stroke isolation (full + 2x2 tiles) for colored outlined SFX
+    if let chromaImage = makeChromaStrokeCGImage(from: cgImage, orientation: orientation) {
+      allLines.append(
+        contentsOf: try performRecognizePass(
+          cgImage: chromaImage,
+          orientation: .up,
+          regionOfInterest: CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0),
+          isSynthetic: true,
+          scoreOffset: -0.25
+        )
+      )
+      for region in tileRegions {
+        allLines.append(
+          contentsOf: try performRecognizePass(
+            cgImage: chromaImage,
+            orientation: .up,
+            regionOfInterest: region,
+            isSynthetic: true,
+            scoreOffset: -0.28
+          )
+        )
+      }
+    }
+
+    let keptLines = deduplicateVisionLines(allLines)
+    guard !keptLines.isEmpty else { return [] }
+    return groupVisionLines(keptLines)
+  }
+
+  private func performRecognizePass(
+    cgImage: CGImage,
+    orientation: CGImagePropertyOrientation,
+    regionOfInterest: CGRect,
+    isSynthetic: Bool,
+    scoreOffset: Double
+  ) throws -> [VisionLine] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = true
+    request.regionOfInterest = regionOfInterest
 
     if #available(iOS 16.0, macOS 13.0, *) {
       request.automaticallyDetectsLanguage = true
@@ -297,11 +382,21 @@ final class ImageTranslationChannel: @unchecked Sendable {
       return []
     }
 
-    let lines: [VisionLine] = observations.compactMap { observation in
+    return observations.compactMap { observation in
       guard let candidate = observation.topCandidates(1).first else { return nil }
       let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !text.isEmpty, text.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) else {
+      let letterScalars = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+      guard !text.isEmpty, !letterScalars.isEmpty else {
         return nil
+      }
+
+      let hasCjk = containsCjkOrKanaOrHangul(text)
+      if isSynthetic {
+        let minConfidence: Float = hasCjk ? 0.30 : 0.40
+        guard candidate.confidence >= minConfidence else { return nil }
+        if !hasCjk && letterScalars.count < 2 && candidate.confidence < 0.65 {
+          return nil
+        }
       }
 
       let box = observation.boundingBox
@@ -312,15 +407,171 @@ final class ImageTranslationChannel: @unchecked Sendable {
         height: clampUnit(Double(box.size.height))
       )
       guard flipped.width > 0, flipped.height > 0 else { return nil }
-      return VisionLine(rect: flipped, text: text)
+
+      let score = Double(candidate.confidence) + min(Double(text.count), 20.0) * 0.015 + scoreOffset
+      return VisionLine(rect: flipped, text: text, score: score)
+    }
+  }
+
+  private func deduplicateVisionLines(_ lines: [VisionLine]) -> [VisionLine] {
+    guard !lines.isEmpty else { return [] }
+    let sorted = lines.sorted { $0.score > $1.score }
+    var kept: [VisionLine] = []
+    for candidate in sorted {
+      let overlaps = kept.contains { existing in
+        rectIoU(existing.rect, candidate.rect) > 0.35 ||
+          smallerOverlapRatio(existing.rect, candidate.rect) > 0.55
+      }
+      if !overlaps {
+        kept.append(candidate)
+      }
+    }
+    return kept
+  }
+
+  private func rectIoU(_ a: CGRect, _ b: CGRect) -> Double {
+    let inter = a.intersection(b)
+    guard !inter.isNull && !inter.isEmpty else { return 0.0 }
+    let interArea = Double(inter.width * inter.height)
+    let unionArea = Double(a.width * a.height + b.width * b.height) - interArea
+    return unionArea > 0.0 ? interArea / unionArea : 0.0
+  }
+
+  private func smallerOverlapRatio(_ a: CGRect, _ b: CGRect) -> Double {
+    let inter = a.intersection(b)
+    guard !inter.isNull && !inter.isEmpty else { return 0.0 }
+    let interArea = Double(inter.width * inter.height)
+    let minArea = Double(min(a.width * a.height, b.width * b.height))
+    return minArea > 0.0 ? interArea / minArea : 0.0
+  }
+
+  private func makeInvertedContrastCGImage(
+    from cgImage: CGImage,
+    orientation: CGImagePropertyOrientation
+  ) -> CGImage? {
+    makeSyntheticCGImage(
+      from: cgImage,
+      orientation: orientation,
+      maxDimension: Self.maxStyledOcrDimension
+    ) { r, g, b, a in
+      guard a >= 32 else { return 255 }
+      let ur = a == 255 ? Int(r) : min(255, Int(r) * 255 / Int(a))
+      let ug = a == 255 ? Int(g) : min(255, Int(g) * 255 / Int(a))
+      let ub = a == 255 ? Int(b) : min(255, Int(b) * 255 / Int(a))
+      let lum = (299 * ur + 587 * ug + 114 * ub) / 1000
+      return UInt8(max(0, min(255, 255 - lum)))
+    }
+  }
+
+  private func makeChromaStrokeCGImage(
+    from cgImage: CGImage,
+    orientation: CGImagePropertyOrientation
+  ) -> CGImage? {
+    makeSyntheticCGImage(
+      from: cgImage,
+      orientation: orientation,
+      maxDimension: Self.maxStyledOcrDimension
+    ) { r, g, b, a in
+      guard a >= 32 else { return 255 }
+      let ur = a == 255 ? Int(r) : min(255, Int(r) * 255 / Int(a))
+      let ug = a == 255 ? Int(g) : min(255, Int(g) * 255 / Int(a))
+      let ub = a == 255 ? Int(b) : min(255, Int(b) * 255 / Int(a))
+      let maxC = max(ur, max(ug, ub))
+      let minC = min(ur, min(ug, ub))
+      let chroma = maxC - minC
+      let sat = maxC > 0 ? Float(chroma) / Float(maxC) : 0.0
+      if chroma >= 45 && sat >= 0.30 {
+        let shade = max(0, min(255, 255 - ((chroma - 35) * 255 / 110)))
+        return UInt8(shade)
+      }
+      return 255
+    }
+  }
+
+  private func makeSyntheticCGImage(
+    from cgImage: CGImage,
+    orientation: CGImagePropertyOrientation,
+    maxDimension: Int,
+    transform: (UInt8, UInt8, UInt8, UInt8) -> UInt8
+  ) -> CGImage? {
+    let uprightImage: CGImage
+    if orientation == .up {
+      uprightImage = cgImage
+    } else {
+      let ciImage = CIImage(cgImage: cgImage).oriented(orientation)
+      let ciContext = CIContext(options: nil)
+      guard let rendered = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
+        return nil
+      }
+      uprightImage = rendered
     }
 
-    return groupVisionLines(lines)
+    let width = uprightImage.width
+    let height = uprightImage.height
+    let maxSide = max(width, height)
+    guard maxSide > 0 else { return nil }
+
+    let scale = maxSide > maxDimension ? Double(maxDimension) / Double(maxSide) : 1.0
+    let targetWidth = max(1, Int((Double(width) * scale).rounded()))
+    let targetHeight = max(1, Int((Double(height) * scale).rounded()))
+
+    var bytes = [UInt8](repeating: 255, count: targetWidth * targetHeight * 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+
+    let drew = bytes.withUnsafeMutableBytes { rawBuffer -> Bool in
+      guard
+        let baseAddress = rawBuffer.baseAddress,
+        let context = CGContext(
+          data: baseAddress,
+          width: targetWidth,
+          height: targetHeight,
+          bitsPerComponent: 8,
+          bytesPerRow: targetWidth * 4,
+          space: colorSpace,
+          bitmapInfo: bitmapInfo
+        )
+      else {
+        return false
+      }
+      context.interpolationQuality = .high
+      context.draw(
+        uprightImage,
+        in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
+      )
+      return true
+    }
+    guard drew else { return nil }
+
+    for index in stride(from: 0, to: bytes.count, by: 4) {
+      let shade = transform(bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3])
+      bytes[index] = shade
+      bytes[index + 1] = shade
+      bytes[index + 2] = shade
+      bytes[index + 3] = 255
+    }
+
+    let data = Data(bytes)
+    guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+    return CGImage(
+      width: targetWidth,
+      height: targetHeight,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: targetWidth * 4,
+      space: colorSpace,
+      bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    )
   }
 
   private func groupVisionLines(_ lines: [VisionLine]) -> [OcrBlock] {
     guard !lines.isEmpty else { return [] }
 
+    let pageHasKana = lines.contains { $0.text.unicodeScalars.contains(where: isKanaScalar) }
     let sorted = lines.sorted { lhs, rhs in
       if abs(lhs.rect.minY - rhs.rect.minY) > 0.01 {
         return lhs.rect.minY < rhs.rect.minY
@@ -374,7 +625,7 @@ final class ImageTranslationChannel: @unchecked Sendable {
       guard !joinedText.isEmpty else { return nil }
 
       let isVertical = combinedHasCjk && combinedRect.height > combinedRect.width * 1.35
-      let sourceLanguage = detectLanguage(for: joinedText)
+      let sourceLanguage = detectLanguage(for: joinedText, pageHasKana: pageHasKana)
 
       return OcrBlock(
         rect: combinedRect,
@@ -413,15 +664,17 @@ final class ImageTranslationChannel: @unchecked Sendable {
     return false
   }
 
-  private func detectLanguage(for text: String) -> String? {
+  private func detectLanguage(for text: String, pageHasKana: Bool = false) -> String? {
+    if text.unicodeScalars.contains(where: isKanaScalar) { return "ja" }
+    if text.unicodeScalars.contains(where: isHangulScalar) { return "ko" }
+    if pageHasKana && text.unicodeScalars.contains(where: isHanziScalar) { return "ja" }
+
     let recognizer = NLLanguageRecognizer()
     recognizer.processString(text)
     if let dominant = recognizer.dominantLanguage, dominant != .undetermined {
       return dominant.rawValue
     }
 
-    if text.unicodeScalars.contains(where: isKanaScalar) { return "ja" }
-    if text.unicodeScalars.contains(where: isHangulScalar) { return "ko" }
     if text.unicodeScalars.contains(where: isHanziScalar) { return "zh" }
     if text.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) && $0.isASCII }) {
       return "en"
@@ -575,6 +828,7 @@ final class ImageTranslationChannel: @unchecked Sendable {
   ) -> String {
     var lines = [
       "Translate each numbered text region from an image into \(targetLanguageName) (\(targetLanguage)).",
+      "Include speech bubbles, captions, and sound effects/onomatopoeia naturally.",
       "Fix obvious OCR errors if needed and produce natural, concise translations.",
       "Return ONLY one line per item in the exact format:",
       "[index] translated text",
@@ -684,6 +938,7 @@ private struct LoadedImage: Sendable {
 private struct VisionLine: Sendable {
   let rect: CGRect
   let text: String
+  let score: Double
 }
 
 private struct OcrBlock: Sendable {
