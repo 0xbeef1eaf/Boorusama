@@ -150,6 +150,17 @@ class ImageTranslationNotifier
       ImageTranslationLoading(downloadingModel: mayDownloadPrimary),
     );
 
+    const logService = 'ImageTranslation';
+    final logger = tryReadImageTranslationLogger(ref);
+    logger?.info(
+      logService,
+      'Translating image to $targetLanguage '
+      '(engine=${settings.preferredEngine.name})',
+      sensitiveMessage:
+          'Translating $imageUrl to $targetLanguage '
+          '(engine=${settings.preferredEngine.name})',
+    );
+
     final fileResolver = ref.read(imageTranslationFileResolverProvider);
     final imagePath = await fileResolver(
       ref: ref,
@@ -159,6 +170,11 @@ class ImageTranslationNotifier
     );
 
     if (imagePath == null) {
+      logger?.warn(
+        logService,
+        'Image unavailable for translation (cache/download failed)',
+        sensitiveMessage: 'Image unavailable: $imageUrl',
+      );
       const errorStatus = ImageTranslationError(
         code: ImageTranslationErrorCode.imageUnavailable,
       );
@@ -186,6 +202,12 @@ class ImageTranslationNotifier
         rawResult.targetLanguage,
       );
 
+      logger?.info(
+        logService,
+        'Translated image via ${rawResult.engine.name}: '
+        '${displayableBlocks.length}/${rawResult.blocks.length} blocks',
+      );
+
       final nextStatus = displayableBlocks.isEmpty
           ? ImageTranslationEmpty(
               engine: rawResult.engine,
@@ -199,6 +221,13 @@ class ImageTranslationNotifier
       _setStatus(imageUrl, nextStatus);
       return nextStatus;
     } on ImageTranslationException catch (e) {
+      final detail = e.message ?? 'no detail';
+      logger?.error(
+        logService,
+        'Translation failed (${e.code.name}): $detail',
+        sensitiveMessage:
+            'Translation failed (${e.code.name}): $detail ($imageUrl)',
+      );
       final errorStatus = ImageTranslationError(
         code: e.code,
         message: e.message,
@@ -206,6 +235,12 @@ class ImageTranslationNotifier
       _setStatus(imageUrl, errorStatus);
       return errorStatus;
     } catch (e) {
+      logger?.error(
+        logService,
+        'Translation failed (${e.runtimeType}): $e',
+        sensitiveMessage:
+            'Translation failed (${e.runtimeType}): $e ($imageUrl)',
+      );
       final errorStatus = ImageTranslationError(
         code: ImageTranslationErrorCode.unknown,
         message: e.toString(),

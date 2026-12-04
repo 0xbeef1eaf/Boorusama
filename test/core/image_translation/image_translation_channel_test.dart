@@ -62,6 +62,38 @@ void main() {
     expect(capabilities.canTranslate, isTrue);
   });
 
+  test(
+    'preserves primary unavailability reason even when fallback is available',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'getCapabilities') {
+              return {
+                'isSupported': true,
+                'primaryEngine': 'geminiNano',
+                'primaryModelStatus': 'unavailable',
+                'fallbackEngine': 'mlKitTranslate',
+                'fallbackAvailable': true,
+                'unsupportedReason':
+                    'GenAiException(code=606): FEATURE_NOT_FOUND',
+              };
+            }
+            return null;
+          });
+
+      const service = MethodChannelImageTranslationService();
+      final capabilities = await service.getCapabilities();
+
+      expect(capabilities.isSupported, isTrue);
+      expect(capabilities.fallbackAvailable, isTrue);
+      expect(capabilities.isPrimaryReady, isFalse);
+      expect(
+        capabilities.unsupportedReason,
+        'GenAiException(code=606): FEATURE_NOT_FOUND',
+      );
+    },
+  );
+
   test('parses translated blocks and drops invalid entries', () async {
     MethodCall? capturedCall;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

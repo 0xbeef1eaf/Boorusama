@@ -8,8 +8,45 @@ import 'package:boorusama/core/image_translation/providers.dart';
 import 'package:boorusama/core/image_translation/types.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
+import 'package:boorusama/foundation/loggers.dart';
 
 import '../../riverpod_test_utils.dart';
+
+class _RecordingLogger implements Logger {
+  final entries = <({String level, String service, String message})>[];
+
+  @override
+  String getDebugName() => 'RecordingLogger';
+
+  @override
+  void debug(String serviceName, String message, {String? sensitiveMessage}) {
+    entries.add((level: 'debug', service: serviceName, message: message));
+  }
+
+  @override
+  void error(String serviceName, String message, {String? sensitiveMessage}) {
+    entries.add((level: 'error', service: serviceName, message: message));
+  }
+
+  @override
+  void info(String serviceName, String message, {String? sensitiveMessage}) {
+    entries.add((level: 'info', service: serviceName, message: message));
+  }
+
+  @override
+  void verbose(
+    String serviceName,
+    String message, {
+    String? sensitiveMessage,
+  }) {
+    entries.add((level: 'verbose', service: serviceName, message: message));
+  }
+
+  @override
+  void warn(String serviceName, String message, {String? sensitiveMessage}) {
+    entries.add((level: 'warn', service: serviceName, message: message));
+  }
+}
 
 class _FakeTranslationService implements OnDeviceImageTranslationService {
   _FakeTranslationService({
@@ -98,6 +135,7 @@ ProviderContainer _createTranslationContainer({
   required OnDeviceImageTranslationService service,
   String? resolvedImagePath = '/tmp/cached_image',
   Settings? settings,
+  Logger? logger,
 }) {
   return createContainer(
     overrides: [
@@ -111,6 +149,7 @@ ProviderContainer _createTranslationContainer({
         }) async => resolvedImagePath,
       ),
       settingsProvider.overrideWithValue(settings ?? Settings.defaultSettings),
+      if (logger != null) loggerProvider.overrideWithValue(logger),
     ],
   );
 }
@@ -332,6 +371,45 @@ void main() {
         imageTranslationForUrlProvider('https://example.com/post_54.jpg'),
       ),
       isA<ImageTranslationReady>(),
+    );
+  });
+
+  test('records translation failure details to debug logger', () async {
+    final logger = _RecordingLogger();
+    final service = _FakeTranslationService(
+      onTranslate:
+          ({
+            required imagePath,
+            required targetLanguage,
+            required targetLanguageName,
+            required preferredEngine,
+          }) {
+            throw const ImageTranslationException(
+              ImageTranslationErrorCode.translationFailed,
+              '[mlkit-translate ja->en] MlKitException: Missing asset',
+            );
+          },
+    );
+    final container = _createTranslationContainer(
+      service: service,
+      logger: logger,
+    );
+
+    await container
+        .read(imageTranslationProvider.notifier)
+        .translate(
+          imageUrl: 'https://example.com/logged_error.jpg',
+          config: _testAuthConfig(),
+        );
+
+    expect(
+      logger.entries.any(
+        (entry) =>
+            entry.level == 'error' &&
+            entry.service == 'ImageTranslation' &&
+            entry.message.contains('[mlkit-translate ja->en]'),
+      ),
+      isTrue,
     );
   });
 }

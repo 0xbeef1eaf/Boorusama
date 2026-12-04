@@ -3,11 +3,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 
 // Project imports:
+import '../../../../foundation/loggers.dart';
 import '../../../settings/providers.dart';
 import '../data/image_translation_channel.dart';
 import '../types/image_translation_result.dart';
 import '../types/image_translation_settings.dart';
 import '../types/language_utils.dart';
+
+const _logService = 'ImageTranslation';
+
+Logger? tryReadImageTranslationLogger(Ref ref) {
+  try {
+    return ref.read(loggerProvider);
+  } catch (_) {
+    return null;
+  }
+}
 
 final onDeviceImageTranslationServiceProvider =
     Provider<OnDeviceImageTranslationService>(
@@ -17,15 +28,21 @@ final onDeviceImageTranslationServiceProvider =
 class OnDeviceTranslationCapabilitiesNotifier
     extends AsyncNotifier<OnDeviceTranslationCapabilities> {
   @override
-  Future<OnDeviceTranslationCapabilities> build() {
+  Future<OnDeviceTranslationCapabilities> build() async {
     final service = ref.watch(onDeviceImageTranslationServiceProvider);
-    return service.getCapabilities();
+    final caps = await service.getCapabilities();
+    _logCapabilities('Capabilities loaded', caps);
+    return caps;
   }
 
   Future<void> refreshCapabilities() async {
     final service = ref.read(onDeviceImageTranslationServiceProvider);
     state = const AsyncLoading();
-    state = await AsyncValue.guard(service.getCapabilities);
+    state = await AsyncValue.guard(() async {
+      final caps = await service.getCapabilities();
+      _logCapabilities('Capabilities refreshed', caps);
+      return caps;
+    });
   }
 
   Future<OnDeviceTranslationCapabilities> prepareModel({
@@ -48,12 +65,33 @@ class OnDeviceTranslationCapabilitiesNotifier
 
     try {
       final updated = await service.prepareModel(engine: engine);
+      _logCapabilities(
+        'Model prepared (${engine?.name ?? 'default'})',
+        updated,
+      );
       state = AsyncData(updated);
       return updated;
     } catch (e) {
+      tryReadImageTranslationLogger(ref)?.warn(
+        _logService,
+        'prepareModel failed (${e.runtimeType}): $e',
+      );
       await refreshCapabilities();
       rethrow;
     }
+  }
+
+  void _logCapabilities(
+    String prefix,
+    OnDeviceTranslationCapabilities caps,
+  ) {
+    tryReadImageTranslationLogger(ref)?.info(
+      _logService,
+      '$prefix: supported=${caps.isSupported}, '
+      'primary=${caps.primaryEngine?.name ?? 'none'}(${caps.primaryModelStatus.name}), '
+      'fallback=${caps.fallbackEngine?.name ?? 'none'}(${caps.fallbackAvailable}), '
+      'reason=${caps.unsupportedReason ?? 'none'}',
+    );
   }
 }
 

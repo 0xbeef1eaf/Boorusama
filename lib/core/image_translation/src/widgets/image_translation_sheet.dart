@@ -240,11 +240,26 @@ class ImageTranslationSheet extends ConsumerWidget {
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
-                final ImageTranslationError err => Text(
-                  imageTranslationErrorMessage(context, err),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
+                final ImageTranslationError err => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      imageTranslationErrorMessage(context, err),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                    if (err.message != null &&
+                        err.message!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      SelectableText(
+                        err.message!.trim(),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 ImageTranslationReady(:final result) => Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,

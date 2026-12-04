@@ -48,10 +48,23 @@ class ImageTranslationSettingsSection extends ConsumerWidget {
         ),
         ListTile(
           title: Text(context.t.image_translation.settings.status),
+          onTap: () => ref
+              .read(onDeviceTranslationCapabilitiesProvider.notifier)
+              .refreshCapabilities(),
           subtitle: Text(
             capabilitiesAsync.when(
-              data: (caps) =>
-                  imageTranslationCapabilitiesStatusText(context, caps),
+              data: (caps) {
+                final statusText = imageTranslationCapabilitiesStatusText(
+                  context,
+                  caps,
+                );
+                if (!caps.isPrimaryReady &&
+                    caps.unsupportedReason != null &&
+                    caps.unsupportedReason!.trim().isNotEmpty) {
+                  return '$statusText\n${caps.unsupportedReason!.trim()}';
+                }
+                return statusText;
+              },
               loading: () => context.t.settings.data_and_storage.loading,
               error: (_, _) =>
                   context.t.image_translation.settings.status_unsupported,
