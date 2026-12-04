@@ -73,8 +73,8 @@ jobs:
           if [[ "$EVENT_NAME" == "push" && "$release_tag" == *-* ]]; then
             prerelease="true"
             draft="false"
-            matrix='[{"target":"apk","os":"ubuntu-latest","artifact_name":"boorusama-apk"},{"target":"ipa","os":"macos-latest","artifact_name":"boorusama-ipa"},{"target":"dmg","os":"macos-latest","artifact_name":"boorusama-dmg"}]'
-            required_targets="apk ipa dmg"
+            matrix='[{"target":"apk","os":"ubuntu-latest","artifact_name":"boorusama-apk"},{"target":"ipa","os":"macos-latest","artifact_name":"boorusama-ipa"}]'
+            required_targets="apk ipa"
           elif [[ "$INPUT_WINDOWS_ONLY" == "true" && "$INPUT_SMOKE_RUN" != "true" ]]; then
             prerelease="${INPUT_PRERELEASE:-false}"
             draft="true"
