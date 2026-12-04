@@ -18,6 +18,12 @@ import kotlin.math.roundToInt
 
 @RequiresApi(Build.VERSION_CODES.O)
 class GeminiNanoTranslator {
+    data class StatusResult(
+        val status: Int,
+        val statusName: String,
+        val detail: String?,
+    )
+
     @Volatile
     private var model: GenerativeModel? = null
 
@@ -26,42 +32,69 @@ class GeminiNanoTranslator {
         return model ?: Generation.getClient().also { model = it }
     }
 
-    suspend fun checkStatus(): Int {
-        return try {
-            getModel().checkStatus()
+    suspend fun checkStatusDetail(): StatusResult {
+        val result = try {
+            val status = getModel().checkStatus()
+            when (status) {
+                FeatureStatus.AVAILABLE -> StatusResult(status, "available", null)
+                FeatureStatus.DOWNLOADABLE -> StatusResult(status, "downloadable", null)
+                FeatureStatus.DOWNLOADING -> StatusResult(status, "downloading", null)
+                FeatureStatus.UNAVAILABLE -> StatusResult(
+                    status = status,
+                    statusName = "unavailable",
+                    detail = "AICore reported Gemini Nano UNAVAILABLE (status=$status)",
+                )
+                else -> StatusResult(
+                    status = status,
+                    statusName = "unavailable",
+                    detail = "Unexpected Gemini Nano status=$status",
+                )
+            }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GenAiException) {
+            Log.w(TAG, "Failed to check Gemini Nano status (errorCode=${e.errorCode})", e)
+            StatusResult(
+                status = FeatureStatus.UNAVAILABLE,
+                statusName = "unavailable",
+                detail = "GenAiException(code=${e.errorCode}): ${e.message}",
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to check Gemini Nano status", e)
-            FeatureStatus.UNAVAILABLE
+            StatusResult(
+                status = FeatureStatus.UNAVAILABLE,
+                statusName = "unavailable",
+                detail = "${e.javaClass.simpleName}: ${e.message}",
+            )
         }
+
+        Log.i(TAG, "Gemini Nano status=${result.statusName} detail=${result.detail}")
+        return result
     }
 
-    suspend fun checkStatusName(): String {
-        return when (checkStatus()) {
-            FeatureStatus.AVAILABLE -> "available"
-            FeatureStatus.DOWNLOADABLE -> "downloadable"
-            FeatureStatus.DOWNLOADING -> "downloading"
-            else -> "unavailable"
-        }
-    }
+    suspend fun checkStatus(): Int = checkStatusDetail().status
 
-    suspend fun isAvailable(): Boolean = checkStatus() == FeatureStatus.AVAILABLE
+    suspend fun checkStatusName(): String = checkStatusDetail().statusName
+
+    suspend fun isAvailable(): Boolean = checkStatusDetail().status == FeatureStatus.AVAILABLE
 
     suspend fun ensureAvailable(): Boolean {
         return when (checkStatus()) {
             FeatureStatus.AVAILABLE -> true
             FeatureStatus.DOWNLOADABLE, FeatureStatus.DOWNLOADING -> {
+                Log.i(TAG, "Downloading Gemini Nano model...")
                 var completed = false
                 getModel().download().collect { status ->
                     when (status) {
                         is DownloadStatus.DownloadCompleted -> {
+                            Log.i(TAG, "Gemini Nano download completed")
                             completed = true
                         }
                         is DownloadStatus.DownloadFailed -> {
+                            Log.w(TAG, "Gemini Nano download failed", status.e)
                             throw status.e
                         }
-                        else -> Unit
+                        else -> Log.i(TAG, "Gemini Nano download state: ${status.javaClass.simpleName}")
                     }
                 }
                 completed || checkStatus() == FeatureStatus.AVAILABLE

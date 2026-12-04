@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.languageid.LanguageIdentification
@@ -89,7 +90,8 @@ class ImageTranslationChannel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    postError(result, "UNKNOWN", e.message)
+                    Log.e(TAG, "getCapabilities failed", e)
+                    postError(result, "UNKNOWN", formatError(e))
                 }
             }
             "prepareModel" -> scope.launch {
@@ -102,7 +104,8 @@ class ImageTranslationChannel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    postError(result, "MODEL_DOWNLOAD_FAILED", e.message)
+                    Log.e(TAG, "prepareModel failed", e)
+                    postError(result, "MODEL_DOWNLOAD_FAILED", "[prepare] ${formatError(e)}")
                 }
             }
             "translateImage" -> {
@@ -128,11 +131,13 @@ class ImageTranslationChannel(
                         )
                         postSuccess(result, payload)
                     } catch (e: ChannelException) {
+                        Log.e(TAG, "translateImage failed: ${e.code} ${e.message}", e)
                         postError(result, e.code, e.message)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        postError(result, "TRANSLATION_FAILED", e.message)
+                        Log.e(TAG, "translateImage unexpected error", e)
+                        postError(result, "TRANSLATION_FAILED", "[native] ${formatError(e)}")
                     }
                 }
             }
@@ -141,10 +146,19 @@ class ImageTranslationChannel(
     }
 
     private suspend fun queryCapabilities(): Map<String, Any?> {
-        val nanoStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            geminiNanoTranslator?.checkStatusName() ?: "unavailable"
+        var nanoStatus = "unavailable"
+        var nanoDetail: String?
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val detail = geminiNanoTranslator?.checkStatusDetail()
+            if (detail != null) {
+                nanoStatus = detail.statusName
+                nanoDetail = detail.detail
+            } else {
+                nanoDetail = "Gemini Nano translator unavailable"
+            }
         } else {
-            "unavailable"
+            nanoDetail = "Requires Android 8.0+ (SDK=${Build.VERSION.SDK_INT})"
         }
 
         return mapOf(
@@ -153,6 +167,7 @@ class ImageTranslationChannel(
             "primaryModelStatus" to nanoStatus,
             "fallbackEngine" to "mlKitTranslate",
             "fallbackAvailable" to true,
+            "unsupportedReason" to nanoDetail,
         )
     }
 
@@ -162,13 +177,25 @@ class ImageTranslationChannel(
         targetLanguageName: String,
         preferredEngine: String,
     ): Map<String, Any?> {
+        Log.i(TAG, "Starting translation target=$targetLanguage engine=$preferredEngine path=$imagePath")
         val bitmap = decodeBitmap(imagePath)
             ?: throw ChannelException("IMAGE_DECODE_FAILED", "Could not decode image at $imagePath")
 
         try {
             val imageWidth = bitmap.width.toDouble()
             val imageHeight = bitmap.height.toDouble()
-            val blocks = runOcr(bitmap)
+            val blocks = try {
+                runOcr(bitmap)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "OCR failed for $imagePath", e)
+                throw ChannelException("TRANSLATION_FAILED", "[ocr] ${formatError(e)}")
+            }
+            Log.i(
+                TAG,
+                "OCR found ${blocks.size} blocks (${blocks.mapNotNull { it.sourceLanguage }.distinct()})",
+            )
 
             if (blocks.isEmpty()) {
                 val defaultEngine = if (preferredEngine == "offlineTranslator") {
@@ -204,8 +231,12 @@ class ImageTranslationChannel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    Log.w(TAG, "Gemini Nano ensureAvailable failed", e)
                     if (preferredEngine == "llmOnly") {
-                        throw ChannelException("MODEL_DOWNLOAD_FAILED", e.message)
+                        throw ChannelException(
+                            "MODEL_DOWNLOAD_FAILED",
+                            "[gemini-download] ${formatError(e)}",
+                        )
                     }
                     false
                 }
@@ -221,8 +252,12 @@ class ImageTranslationChannel(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        Log.w(TAG, "Gemini Nano translateBlocks failed", e)
                         if (preferredEngine == "llmOnly") {
-                            throw ChannelException("TRANSLATION_FAILED", e.message)
+                            throw ChannelException(
+                                "TRANSLATION_FAILED",
+                                "[gemini-translate] ${formatError(e)}",
+                            )
                         }
                         emptyMap()
                     }
@@ -291,37 +326,62 @@ class ImageTranslationChannel(
 
     private fun decodeBitmap(imagePath: String): Bitmap? {
         val file = File(imagePath)
-        if (!file.exists() || !file.isFile) return null
+        if (!file.exists() || !file.isFile) {
+            Log.w(TAG, "Image file missing or not a regular file: $imagePath")
+            return null
+        }
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(file)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val maxSide = max(info.size.width, info.size.height)
-                if (maxSide > MAX_OCR_IMAGE_DIMENSION) {
-                    val scale = MAX_OCR_IMAGE_DIMENSION.toFloat() / maxSide.toFloat()
-                    val targetW = max(1, (info.size.width * scale).roundToInt())
-                    val targetH = max(1, (info.size.height * scale).roundToInt())
-                    decoder.setTargetSize(targetW, targetH)
+        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val source = ImageDecoder.createSource(file)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val maxSide = max(info.size.width, info.size.height)
+                    if (maxSide > MAX_OCR_IMAGE_DIMENSION) {
+                        val scale = MAX_OCR_IMAGE_DIMENSION.toFloat() / maxSide.toFloat()
+                        val targetW = max(1, (info.size.width * scale).roundToInt())
+                        val targetH = max(1, (info.size.height * scale).roundToInt())
+                        decoder.setTargetSize(targetW, targetH)
+                    }
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "ImageDecoder failed for $imagePath, falling back to BitmapFactory", e)
+                decodeWithBitmapFactory(imagePath)
             }
         } else {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(imagePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            decodeWithBitmapFactory(imagePath)
+        } ?: return null
 
-            var sampleSize = 1
-            var longest = max(bounds.outWidth, bounds.outHeight)
-            while (longest / sampleSize > MAX_OCR_IMAGE_DIMENSION) {
-                sampleSize *= 2
-            }
-
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            BitmapFactory.decodeFile(imagePath, options)
+        if (decoded.config == Bitmap.Config.ARGB_8888) {
+            return decoded
         }
+
+        val converted = decoded.copy(Bitmap.Config.ARGB_8888, false)
+        if (converted != null) {
+            decoded.recycle()
+            return converted
+        }
+
+        Log.w(TAG, "Failed to convert bitmap config ${decoded.config} to ARGB_8888")
+        return decoded
+    }
+
+    private fun decodeWithBitmapFactory(imagePath: String): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(imagePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        while (longest / sampleSize > MAX_OCR_IMAGE_DIMENSION) {
+            sampleSize *= 2
+        }
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(imagePath, options)
     }
 
     private suspend fun runOcr(bitmap: Bitmap): List<OcrBlock> {
@@ -509,12 +569,34 @@ class ImageTranslationChannel(
                 .build()
             val translator = Translation.getClient(options)
             try {
-                translator.downloadModelIfNeeded(conditions).awaitResult()
-                for ((index, text) in items) {
-                    val translated = translator.translate(text).awaitResult().trim()
-                    if (translated.isNotEmpty()) {
-                        results[index] = translated
+                try {
+                    Log.i(TAG, "Ensuring ML Kit model $sourceLang->$targetLang")
+                    translator.downloadModelIfNeeded(conditions).awaitResult()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "ML Kit download failed for $sourceLang->$targetLang", e)
+                    throw ChannelException(
+                        "MODEL_DOWNLOAD_FAILED",
+                        "[mlkit-download $sourceLang->$targetLang] ${formatError(e)}",
+                    )
+                }
+
+                try {
+                    for ((index, text) in items) {
+                        val translated = translator.translate(text).awaitResult().trim()
+                        if (translated.isNotEmpty()) {
+                            results[index] = translated
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "ML Kit translate failed for $sourceLang->$targetLang", e)
+                    throw ChannelException(
+                        "TRANSLATION_FAILED",
+                        "[mlkit-translate $sourceLang->$targetLang] ${formatError(e)}",
+                    )
                 }
             } finally {
                 translator.close()
@@ -626,7 +708,11 @@ class ImageTranslationChannel(
         override val message: String?,
     ) : Exception(message)
 
+    private fun formatError(e: Throwable): String =
+        "${e.javaClass.simpleName}: ${e.message ?: "no message"}"
+
     companion object {
+        private const val TAG = "ImageTranslationChannel"
         private const val CHANNEL_NAME = "image_translation"
         private const val MAX_OCR_IMAGE_DIMENSION = 2048
     }
