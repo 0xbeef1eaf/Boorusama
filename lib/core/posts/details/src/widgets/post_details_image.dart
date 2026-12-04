@@ -7,6 +7,8 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../../configs/config/types.dart';
+import '../../../../image_translation/providers.dart';
+import '../../../../image_translation/widgets.dart';
 import '../../../../images/booru_image.dart';
 import '../../../../notes/note/providers.dart';
 import '../../../../notes/note/types.dart';
@@ -19,7 +21,7 @@ import '../providers/note_overlay_provider.dart';
 typedef PostDetailsPlaceholderMediaBuilder<T extends Post> =
     GridThumbnailMedia Function(T post);
 
-class PostDetailsImage<T extends Post> extends StatelessWidget {
+class PostDetailsImage<T extends Post> extends ConsumerStatefulWidget {
   const PostDetailsImage({
     required this.config,
     required this.imageUrlBuilder,
@@ -29,6 +31,7 @@ class PostDetailsImage<T extends Post> extends StatelessWidget {
     super.key,
     this.heroTag,
     this.imageCacheManager,
+    this.isPageSettled = false,
   });
 
   final BooruConfigAuth config;
@@ -38,46 +41,112 @@ class PostDetailsImage<T extends Post> extends StatelessWidget {
   final PostDetailsPlaceholderMediaBuilder<T>? placeholderMediaBuilder;
   final ImageCacheManager? imageCacheManager;
   final T post;
+  final bool isPageSettled;
+
+  @override
+  ConsumerState<PostDetailsImage<T>> createState() =>
+      _PostDetailsImageState<T>();
+}
+
+class _PostDetailsImageState<T extends Post>
+    extends ConsumerState<PostDetailsImage<T>> {
+  String? _lastAutoTranslatedKey;
 
   @override
   Widget build(BuildContext context) {
-    final aspectRatio =
-        mediaAspectRatioBuilder?.call(post) ?? post.effectiveSampleAspectRatio;
+    final effectiveImageUrl = widget.imageUrlBuilder != null
+        ? widget.imageUrlBuilder!(widget.post)
+        : widget.post.thumbnailImageUrl;
 
-    return aspectRatio != null
-        ? AspectRatio(
-            aspectRatio: aspectRatio,
-            child: Consumer(
-              builder: (_, ref, _) => Stack(
-                children: [
-                  RawPostDetailsImage(
-                    config: config,
-                    post: post,
-                    heroTag: heroTag,
-                    imageUrlBuilder: imageUrlBuilder,
-                    mediaAspectRatioBuilder: mediaAspectRatioBuilder,
-                    placeholderMediaBuilder: placeholderMediaBuilder,
-                    imageCacheManager: imageCacheManager,
-                  ),
-                  ..._buildNotes(ref),
-                ],
-              ),
-            ),
-          )
-        : RawPostDetailsImage(
-            config: config,
-            post: post,
-            heroTag: heroTag,
-            imageUrlBuilder: imageUrlBuilder,
-            mediaAspectRatioBuilder: mediaAspectRatioBuilder,
-            placeholderMediaBuilder: placeholderMediaBuilder,
-            imageCacheManager: imageCacheManager,
-          );
+    _maybeScheduleAutoTranslate(effectiveImageUrl);
+
+    final metadataAspectRatio =
+        widget.mediaAspectRatioBuilder?.call(widget.post) ??
+        widget.post.effectiveSampleAspectRatio;
+    final translationAspectRatio = ref.watch(
+      imageTranslationAspectRatioProvider(effectiveImageUrl),
+    );
+    final aspectRatio = metadataAspectRatio ?? translationAspectRatio;
+
+    if (aspectRatio == null) {
+      return RawPostDetailsImage(
+        config: widget.config,
+        post: widget.post,
+        heroTag: widget.heroTag,
+        imageUrlBuilder: widget.imageUrlBuilder,
+        mediaAspectRatioBuilder: widget.mediaAspectRatioBuilder,
+        placeholderMediaBuilder: widget.placeholderMediaBuilder,
+        imageCacheManager: widget.imageCacheManager,
+      );
+    }
+
+    final noteOverlayNotifier = ref.watch(
+      noteOverlayProvider((widget.config, widget.post)).notifier,
+    );
+
+    return AspectRatio(
+      aspectRatio: aspectRatio,
+      child: Stack(
+        children: [
+          RawPostDetailsImage(
+            config: widget.config,
+            post: widget.post,
+            heroTag: widget.heroTag,
+            imageUrlBuilder: widget.imageUrlBuilder,
+            mediaAspectRatioBuilder: widget.mediaAspectRatioBuilder,
+            placeholderMediaBuilder: widget.placeholderMediaBuilder,
+            imageCacheManager: widget.imageCacheManager,
+          ),
+          ..._buildNotes(),
+          PostImageTranslationOverlay(
+            imageUrl: effectiveImageUrl,
+            onOverlayVisibleChanged: noteOverlayNotifier.setVisible,
+          ),
+        ],
+      ),
+    );
   }
 
-  List<Widget> _buildNotes(WidgetRef ref) {
-    final params = (config, post);
-    final noteState = ref.watch(notesControllerProvider(post));
+  void _maybeScheduleAutoTranslate(String imageUrl) {
+    if (!widget.isPageSettled || widget.post.isVideo || imageUrl.isEmpty) {
+      return;
+    }
+
+    final translationSettings = ref.watch(imageTranslationSettingsProvider);
+    if (!translationSettings.enabled || !translationSettings.autoTranslate) {
+      return;
+    }
+
+    final capabilities = ref
+        .watch(onDeviceTranslationCapabilitiesProvider)
+        .valueOrNull;
+    if (capabilities == null || !capabilities.canTranslate) return;
+
+    final status = ref.watch(imageTranslationForUrlProvider(imageUrl));
+    if (status is! ImageTranslationIdle) return;
+
+    final targetLanguage = ref.watch(
+      effectiveImageTranslationLanguageProvider,
+    );
+    final autoKey = '$imageUrl|$targetLanguage';
+    if (_lastAutoTranslatedKey == autoKey) return;
+    _lastAutoTranslatedKey = autoKey;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref
+          .read(imageTranslationProvider.notifier)
+          .translate(
+            imageUrl: imageUrl,
+            config: widget.config,
+            imageCacheManager: widget.imageCacheManager,
+          );
+    });
+  }
+
+  List<Widget> _buildNotes() {
+    final params = (widget.config, widget.post);
+    final noteState = ref.watch(notesControllerProvider(widget.post));
     final notes = ref.watch(currentNotesProvider(params)) ?? <Note>[].lock;
     final noteOverlayNotifier = ref.watch(noteOverlayProvider(params).notifier);
 
@@ -87,8 +156,8 @@ class PostDetailsImage<T extends Post> extends StatelessWidget {
           (note) => LayoutBuilder(
             builder: (context, constraints) => PostNote(
               note: note.adjust(
-                width: post.width,
-                height: post.height,
+                width: widget.post.width,
+                height: widget.post.height,
                 widthConstraint: constraints.maxWidth,
                 heightConstraint: constraints.maxHeight,
               ),

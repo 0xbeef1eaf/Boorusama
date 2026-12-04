@@ -16,8 +16,10 @@ import 'post_details_page_view_scope.dart';
 List<Widget> defaultActions({
   required Widget? note,
   required Widget? fallbackMoreButton,
+  Widget? imageTranslation,
 }) {
   return [
+    ?imageTranslation,
     ?note,
     ?fallbackMoreButton,
   ];

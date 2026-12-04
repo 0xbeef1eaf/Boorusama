@@ -5,6 +5,7 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../../core/boorus/engine/providers.dart';
 import '../../../../../core/configs/config/providers.dart';
+import '../../../../../core/image_translation/widgets.dart';
 import '../../../../../core/notes/note/widgets.dart';
 import '../../../../../core/posts/details/types.dart';
 import '../../../../../core/posts/details/widgets.dart';
@@ -92,6 +93,12 @@ class _DanbooruPostDetailsPageState extends State<DanbooruPostDetailsPage> {
                   );
                 },
                 actions: defaultActions(
+                  imageTranslation: ImageTranslationActionButtonWithProvider(
+                    currentPost: detailsController.currentPost,
+                    configBuilder: (_) => auth,
+                    imageUrlBuilder: (post) =>
+                        mediaUrlResolver.resolveMediaUrl(post, viewer),
+                  ),
                   note: NoteActionButtonWithProvider(
                     currentPost: detailsController.currentPost,
                     config: auth,

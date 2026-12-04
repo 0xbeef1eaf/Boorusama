@@ -2,15 +2,18 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 // Project imports:
 import '../../../../foundation/url_launcher.dart';
 import '../../../configs/config/providers.dart';
 import '../../../configs/config/types.dart';
+import '../../../image_translation/providers.dart';
 import '../../../premiums/providers.dart';
 import '../../../settings/routes.dart';
 import '../../../tags/show/routes.dart';
 import '../../../widgets/adaptive_button_row.dart';
+import '../../details/providers.dart';
 import '../../details_manager/routes.dart';
 import '../../post/providers.dart';
 import '../../post/routes.dart';
@@ -49,6 +52,21 @@ class CommonPostButtonsBuilder extends ConsumerWidget {
         ? ref.watch(booruLoginDetailsProvider(config))
         : null;
     final hasStrictSFW = loginDetails?.hasStrictSFW ?? true;
+    final translationConfig = config;
+    final mediaUrl = translationConfig != null && configViewer != null
+        ? ref
+              .watch(mediaUrlResolverProvider(translationConfig))
+              .resolveMediaUrl(post, configViewer)
+        : '';
+    final canTranslateImage =
+        !post.isVideo &&
+        translationConfig != null &&
+        configViewer != null &&
+        mediaUrl.isNotEmpty &&
+        ref.watch(isImageTranslationAvailableProvider);
+    final translationStatus = canTranslateImage
+        ? ref.watch(imageTranslationForUrlProvider(mediaUrl))
+        : null;
 
     final commonButtons = [
       if (copy)
@@ -99,6 +117,34 @@ class CommonPostButtonsBuilder extends ConsumerWidget {
         title: context.t.post.action.slideshow,
         onPressed: onStartSlideshow,
       ),
+      if (canTranslateImage)
+        SimpleButtonData(
+          icon: Symbols.g_translate,
+          title: switch (translationStatus) {
+            ImageTranslationReady(visible: true) =>
+              context.t.image_translation.hide_translation,
+            ImageTranslationReady(visible: false) =>
+              context.t.image_translation.show_translation,
+            _ => context.t.image_translation.translate_image,
+          },
+          placement: ButtonPlacement.menuOnly,
+          onPressed: () {
+            final notifier = ref.read(
+              imageTranslationProvider.notifier,
+            );
+            switch (translationStatus) {
+              case ImageTranslationReady():
+                notifier.toggleVisibility(mediaUrl);
+              case ImageTranslationLoading():
+                break;
+              default:
+                notifier.translate(
+                  imageUrl: mediaUrl,
+                  config: translationConfig,
+                );
+            }
+          },
+        ),
       if (ref.watch(showPremiumFeatsProvider))
         SimpleButtonData(
           icon: Icons.brush,

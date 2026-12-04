@@ -5,6 +5,7 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../core/boorus/engine/providers.dart';
 import '../../../../core/configs/config/providers.dart';
+import '../../../../core/image_translation/widgets.dart';
 import '../../../../core/notes/note/widgets.dart';
 import '../../../../core/posts/details/providers.dart';
 import '../../../../core/posts/details/routes.dart';
@@ -114,6 +115,12 @@ class _MoebooruPostDetailsPageState
           gestureConfig: gestures,
           layoutConfig: layout,
           actions: defaultActions(
+            imageTranslation: ImageTranslationActionButtonWithProvider(
+              currentPost: controller.currentPost,
+              configBuilder: (_) => auth,
+              imageUrlBuilder: (post) =>
+                  mediaUrlResolver.resolveMediaUrl(post, viewer),
+            ),
             note: NoteActionButtonWithProvider(
               currentPost: controller.currentPost,
               config: auth,

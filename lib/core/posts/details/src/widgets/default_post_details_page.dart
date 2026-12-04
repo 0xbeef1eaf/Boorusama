@@ -5,6 +5,7 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/providers.dart';
+import '../../../../image_translation/widgets.dart';
 import '../../../../notes/note/widgets.dart';
 import '../../../post/types.dart';
 import '../providers/providers.dart';
@@ -68,6 +69,12 @@ class _DefaultPostDetailsPageState<T extends Post>
           gestureConfig: gestures,
           layoutConfig: layout,
           actions: defaultActions(
+            imageTranslation: ImageTranslationActionButtonWithProvider(
+              currentPost: controller.currentPost,
+              configBuilder: (_) => auth,
+              imageUrlBuilder: (post) =>
+                  mediaUrlResolver.resolveMediaUrl(post, viewer),
+            ),
             note: NoteActionButtonWithProvider(
               currentPost: controller.currentPost,
               config: auth,

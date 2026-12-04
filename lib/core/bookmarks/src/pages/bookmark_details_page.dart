@@ -9,6 +9,7 @@ import '../../../boorus/engine/providers.dart';
 import '../../../configs/config/providers.dart';
 import '../../../configs/config/types.dart';
 import '../../../downloads/filename/types.dart';
+import '../../../image_translation/widgets.dart';
 import '../../../posts/details/types.dart';
 import '../../../posts/details/widgets.dart';
 import '../../../posts/details_parts/types.dart';
@@ -112,6 +113,22 @@ class _BookmarkDetailsPageState
       preferredParts: bookmarkUiBuilder.full.keys.toSet(),
       preferredPreviewParts: bookmarkUiBuilder.preview.keys.toSet(),
       actions: defaultActions(
+        imageTranslation:
+            ImageTranslationActionButtonWithProvider<BookmarkPost>(
+              currentPost: controller.currentPost,
+              configBuilder: (post) =>
+                  ref
+                      .watch(
+                        firstMatchingConfigBySourceUrlProvider((
+                          post.bookmark.booruId,
+                          post.bookmark.sourceUrl,
+                        )),
+                      )
+                      ?.auth ??
+                  auth,
+              imageUrlBuilder: (post) => post.originalImageUrl,
+              imageCacheManager: imageCacheManager,
+            ),
         note: null,
         fallbackMoreButton: ValueListenableBuilder(
           valueListenable: controller.currentPost,

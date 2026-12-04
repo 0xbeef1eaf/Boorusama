@@ -147,6 +147,7 @@ class PostMedia<T extends Post> extends ConsumerWidget {
             imageCacheManager: imageCacheManager,
             post: post,
             config: config,
+            isPageSettled: isPageSettled,
           );
   }
 }
