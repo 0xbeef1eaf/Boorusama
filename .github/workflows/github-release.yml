@@ -1,6 +1,9 @@
 name: GitHub release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -35,17 +38,67 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.actor == 'khoadng'
+    if: github.actor == github.repository_owner || github.actor == 'khoadng'
     name: Validate shared toolchain
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      draft: ${{ steps.plan.outputs.draft }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      required_targets: ${{ steps.plan.outputs.required_targets }}
     env:
       BOORUSAMA_USE_FVM: "false"
     steps:
+      - name: Plan release
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_SMOKE_RUN: ${{ inputs.smoke_run }}
+          INPUT_WINDOWS_ONLY: ${{ inputs.windows_only }}
+        run: |
+          set -euo pipefail
+
+          release_tag="${INPUT_RELEASE_TAG:-$REF_NAME}"
+          if [[ -z "$release_tag" ]]; then
+            echo "::error::Missing release tag or branch ref"
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "push" && "$release_tag" == *-* ]]; then
+            prerelease="true"
+            draft="false"
+            matrix='[{"target":"apk","os":"ubuntu-latest","artifact_name":"boorusama-apk"},{"target":"ipa","os":"macos-latest","artifact_name":"boorusama-ipa"},{"target":"dmg","os":"macos-latest","artifact_name":"boorusama-dmg"}]'
+            required_targets="apk ipa dmg"
+          elif [[ "$INPUT_WINDOWS_ONLY" == "true" && "$INPUT_SMOKE_RUN" != "true" ]]; then
+            prerelease="${INPUT_PRERELEASE:-false}"
+            draft="true"
+            matrix='[{"target":"windows-zip","os":"windows-latest","artifact_name":"boorusama-windows-zip"}]'
+            required_targets="windows-zip"
+          else
+            prerelease="${INPUT_PRERELEASE:-false}"
+            draft="true"
+            matrix='[{"target":"apk","os":"ubuntu-latest","artifact_name":"boorusama-apk"},{"target":"linux-tar.gz","os":"ubuntu-latest","artifact_name":"boorusama-linux-tar-gz"},{"target":"appimage","os":"ubuntu-latest","artifact_name":"boorusama-appimage"},{"target":"windows-zip","os":"windows-latest","artifact_name":"boorusama-windows-zip"},{"target":"ipa","os":"macos-latest","artifact_name":"boorusama-ipa"},{"target":"dmg","os":"macos-latest","artifact_name":"boorusama-dmg"}]'
+            required_targets="apk linux-tar.gz appimage windows-zip ipa dmg"
+          fi
+
+          {
+            echo "release_tag=$release_tag"
+            echo "prerelease=$prerelease"
+            echo "draft=$draft"
+            echo "matrix=$matrix"
+            echo "required_targets=$required_targets"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Check out Boorusama
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ steps.plan.outputs.release_tag }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -62,7 +115,7 @@ jobs:
           flutter pub get --enforce-lockfile
 
   build:
-    if: github.actor == 'khoadng'
+    if: github.actor == github.repository_owner || github.actor == 'khoadng'
     needs: preflight
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -70,14 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && !inputs.smoke_run &&
-          '[{"target":"windows-zip","os":"windows-latest","artifact_name":"boorusama-windows-zip"}]' ||
-          '[{"target":"apk","os":"ubuntu-latest","artifact_name":"boorusama-apk"},
-            {"target":"linux-tar.gz","os":"ubuntu-latest","artifact_name":"boorusama-linux-tar-gz"},
-            {"target":"appimage","os":"ubuntu-latest","artifact_name":"boorusama-appimage"},
-            {"target":"windows-zip","os":"windows-latest","artifact_name":"boorusama-windows-zip"},
-            {"target":"ipa","os":"macos-latest","artifact_name":"boorusama-ipa"},
-            {"target":"dmg","os":"macos-latest","artifact_name":"boorusama-dmg"}]') }}
+        include: ${{ fromJSON(needs.preflight.outputs.matrix) }}
 
     env:
       BOORUSAMA_USE_FVM: "false"
@@ -87,7 +133,7 @@ jobs:
       - name: Check out Boorusama
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ needs.preflight.outputs.release_tag }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -123,8 +169,15 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
         run: |
           set -euo pipefail
+          if [[ -z "$KEYSTORE_BASE64" && -z "$KEYSTORE_PASSWORD" && -z "$KEY_ALIAS" && -z "$KEY_PASSWORD" ]]; then
+            if [[ "$IS_PRERELEASE" == "true" || "${{ github.repository }}" != "khoadng/Boorusama" ]]; then
+              echo "::warning::Android release signing secrets are not configured; falling back to debug keystore."
+              exit 0
+            fi
+          fi
           for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [[ -z "${!name}" ]]; then
               echo "::error::Missing Android signing secret for $name"
@@ -289,8 +342,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.actor == 'khoadng' && !inputs.smoke_run && !inputs.windows_only
-    needs: build
+    if: (github.actor == github.repository_owner || github.actor == 'khoadng') && !inputs.smoke_run && !inputs.windows_only
+    needs: [preflight, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -300,7 +353,7 @@ jobs:
       - name: Check out Boorusama
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ needs.preflight.outputs.release_tag }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -318,12 +371,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release delete "${{ inputs.release_tag }}" \
+          gh release delete "${{ needs.preflight.outputs.release_tag }}" \
             --repo "${{ github.repository }}" \
             --cleanup-tag \
             --yes || true
 
-      - name: Publish draft GitHub release
+      - name: Publish GitHub release
         shell: bash
         run: |
           set -euo pipefail
@@ -339,11 +392,19 @@ jobs:
             release-assets
           )
 
-          args+=(--tag "${{ inputs.release_tag }}")
-          args+=(--title "Boorusama ${{ inputs.release_tag }}")
+          args+=(--tag "${{ needs.preflight.outputs.release_tag }}")
+          args+=(--title "Boorusama ${{ needs.preflight.outputs.release_tag }}")
 
-          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+          if [[ "${{ needs.preflight.outputs.draft }}" == "false" ]]; then
+            args+=(--no-draft)
+          fi
+
+          if [[ "${{ needs.preflight.outputs.prerelease }}" == "true" ]]; then
             args+=(--prerelease)
           fi
+
+          for target in ${{ needs.preflight.outputs.required_targets }}; do
+            args+=(--target "$target")
+          done
 
           ./build.sh "${args[@]}"
