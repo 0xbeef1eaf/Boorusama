@@ -1475,5 +1475,64 @@
       "joined": "Joined",
       "last_active": "Last active"
     }
+  },
+  "image_translation": {
+    "translate_image": "Translate text in image",
+    "show_translation": "Show translation",
+    "hide_translation": "Hide translation",
+    "retranslate": "Retranslate",
+    "translating": "Translating...",
+    "downloading_model": "Downloading on-device AI model...",
+    "no_text_found": "No translatable text found in this image",
+    "translation_failed": "Failed to translate image",
+    "image_unavailable": "Image is not loaded yet",
+    "unsupported_device": "On-device AI translation is not available on this device",
+    "model_not_ready": "On-device translation model is not installed yet",
+    "apple_translation_hint": "Enable Apple Intelligence or download offline translation languages in System Settings",
+    "copy_translation": "Copy translation",
+    "copy_original": "Copy original",
+    "original_text": "Original",
+    "translated_text": "Translation",
+    "detected_blocks": "Detected text",
+    "engine_used": "Engine: $engine",
+    "open_settings": "Translation settings",
+    "engine": {
+      "auto": "Automatic (Prefer on-device AI)",
+      "auto_description": "Uses Gemini Nano or Apple Intelligence when available, falling back to offline translation.",
+      "llm_only": "On-device AI only",
+      "llm_only_description": "Use only Gemini Nano or Apple Intelligence.",
+      "offline_translator": "Offline translator",
+      "offline_translator_description": "Use ML Kit or system offline translation directly.",
+      "gemini_nano": "Gemini Nano",
+      "ml_kit": "ML Kit On-Device",
+      "apple_intelligence": "Apple Intelligence",
+      "apple_translation": "Apple Translation"
+    },
+    "overlay_style": {
+      "title": "Overlay style",
+      "inline": "Inline over text",
+      "inline_description": "Cover detected text with translated text directly on the image.",
+      "box": "Highlight boxes",
+      "box_description": "Show bounding boxes and tap to read translations."
+    },
+    "settings": {
+      "title": "On-device AI translation",
+      "enable": "Enable image translation",
+      "enable_description": "Show an on-device text translation button in the image viewer.",
+      "target_language": "Target language",
+      "follow_app_language": "Follow app language ($language)",
+      "auto_translate": "Auto-translate images",
+      "auto_translate_description": "Automatically detect and translate text when viewing images.",
+      "preferred_engine": "Translation engine",
+      "status": "Device AI status",
+      "status_ready": "Ready ($engine)",
+      "status_downloadable": "Model available to download ($engine)",
+      "status_downloading": "Downloading model...",
+      "status_fallback": "Using offline fallback ($engine)",
+      "status_unsupported": "Not supported on this device",
+      "download_model": "Download AI model",
+      "download_complete": "On-device AI model is ready",
+      "download_failed": "Failed to download on-device AI model"
+    }
   }
 }

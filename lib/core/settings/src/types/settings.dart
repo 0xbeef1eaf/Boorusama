@@ -16,6 +16,7 @@ import '../../../downloads/downloader/types.dart';
 import '../../../downloads/sidecar/types.dart';
 import '../../../haptics/types.dart';
 import '../../../home/types.dart';
+import '../../../image_translation/types.dart';
 import '../../../images/types.dart';
 import '../../../posts/details/types.dart';
 import '../../../posts/listing/types.dart';
@@ -64,6 +65,7 @@ class Settings extends Equatable {
     required this.hapticFeedbackLevel,
     required this.autoBackup,
     required this.videoCacheMaxSize,
+    this.imageTranslation = ImageTranslationSettings.defaultValue,
   });
 
   Settings.fromJson(Map<String, dynamic> json)
@@ -137,7 +139,10 @@ class Settings extends Equatable {
       videoCacheMaxSize = switch (json['videoCacheMaxSize']) {
         final v? => CacheSize.tryParse(v) ?? CacheSize.oneGigabyte,
         _ => CacheSize.oneGigabyte,
-      };
+      },
+      imageTranslation = ImageTranslationSettings.parse(
+        json['imageTranslation'],
+      );
 
   static const defaultSettings = Settings(
     listing: ImageListingSettings(
@@ -271,6 +276,8 @@ class Settings extends Equatable {
 
   final CacheSize videoCacheMaxSize;
 
+  final ImageTranslationSettings imageTranslation;
+
   Settings copyWith({
     String? blacklistedTags,
     String? language,
@@ -309,6 +316,7 @@ class Settings extends Equatable {
     HapticFeedbackLevel? hapticFeedbackLevel,
     AutoBackupSettings? autoBackup,
     CacheSize? videoCacheMaxSize,
+    ImageTranslationSettings? imageTranslation,
   }) => Settings(
     listing: listing ?? this.listing,
     viewer: viewer ?? this.viewer,
@@ -360,6 +368,7 @@ class Settings extends Equatable {
     hapticFeedbackLevel: hapticFeedbackLevel ?? this.hapticFeedbackLevel,
     autoBackup: autoBackup ?? this.autoBackup,
     videoCacheMaxSize: videoCacheMaxSize ?? this.videoCacheMaxSize,
+    imageTranslation: imageTranslation ?? this.imageTranslation,
   );
 
   Map<String, dynamic> toJson() {
@@ -404,6 +413,7 @@ class Settings extends Equatable {
       'hapticFeedbackLevel': hapticFeedbackLevel.toData(),
       'autoBackup': autoBackup.toJson(),
       'videoCacheMaxSize': videoCacheMaxSize.displayString(),
+      'imageTranslation': imageTranslation.toJson(),
     };
   }
 
@@ -445,6 +455,7 @@ class Settings extends Equatable {
     hapticFeedbackLevel,
     autoBackup,
     videoCacheMaxSize,
+    imageTranslation,
   ];
 
   List<int> get booruConfigIdOrderList {
