@@ -60,6 +60,20 @@ import '../window/providers.dart' as window;
 import 'boorusama_bootstrap.dart';
 import 'boorusama_runtime.dart';
 
+const _hasEmbeddedCronet = bool.fromEnvironment('cronetHttpNoPlay');
+
+Future<bool> resolveAndroidCronetAvailability({
+  required bool isAndroidPlatform,
+  required bool isFossBuild,
+  required bool hasEmbeddedCronet,
+  Future<bool> Function()? cronetAvailabilityLoader,
+}) async {
+  if (!isAndroidPlatform) return false;
+  if (hasEmbeddedCronet) return true;
+  if (isFossBuild) return false;
+  return await cronetAvailabilityLoader?.call() ?? false;
+}
+
 final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
   const ProductionBoorusamaBootstrap({
     required this.fileSystem,
@@ -305,8 +319,12 @@ final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
     }
   }
 
-  Future<bool> _loadCronetAvailability() async {
-    if (isFossBuild || !isAndroid()) return false;
-    return await cronetAvailabilityLoader?.call() ?? false;
+  Future<bool> _loadCronetAvailability() {
+    return resolveAndroidCronetAvailability(
+      isAndroidPlatform: isAndroid(),
+      isFossBuild: isFossBuild,
+      hasEmbeddedCronet: _hasEmbeddedCronet,
+      cronetAvailabilityLoader: cronetAvailabilityLoader,
+    );
   }
 }
