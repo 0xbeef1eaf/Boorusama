@@ -6,6 +6,7 @@ import flutter_local_notifications
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var appPrivacyChannel: AppPrivacyChannel?
   private var webViewCookieChannel: WebViewCookieChannel?
+  private var imageTranslationChannel: ImageTranslationChannel?
 
   override func application(
     _ application: UIApplication,
@@ -31,5 +32,7 @@ import flutter_local_notifications
     appPrivacyChannel?.register()
     webViewCookieChannel = WebViewCookieChannel(messenger: registrar.messenger())
     webViewCookieChannel?.register()
+    imageTranslationChannel = ImageTranslationChannel(messenger: registrar.messenger())
+    imageTranslationChannel?.register()
   }
 }

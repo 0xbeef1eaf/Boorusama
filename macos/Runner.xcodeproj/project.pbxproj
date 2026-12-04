@@ -28,6 +28,7 @@
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		A1B2C3D4E5F6012345678903 /* AppPrivacyChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678902 /* AppPrivacyChannel.swift */; };
 		A1B2C3D4E5F6012345678905 /* WebViewCookieChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678904 /* WebViewCookieChannel.swift */; };
+		A1B2C3D4E5F601234567890B /* ImageTranslationChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F601234567890A /* ImageTranslationChannel.swift */; };
 		6C35F4851616EB4920C38852 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2EC09B8650E0741C3875938D /* Pods_Runner.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
@@ -68,6 +69,7 @@
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6012345678902 /* AppPrivacyChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPrivacyChannel.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6012345678904 /* WebViewCookieChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewCookieChannel.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F601234567890A /* ImageTranslationChannel.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ImageTranslationChannel.swift; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -168,6 +170,7 @@
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				A1B2C3D4E5F6012345678902 /* AppPrivacyChannel.swift */,
 				A1B2C3D4E5F6012345678904 /* WebViewCookieChannel.swift */,
+				A1B2C3D4E5F601234567890A /* ImageTranslationChannel.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -369,6 +372,7 @@
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				A1B2C3D4E5F6012345678903 /* AppPrivacyChannel.swift in Sources */,
 				A1B2C3D4E5F6012345678905 /* WebViewCookieChannel.swift in Sources */,
+				A1B2C3D4E5F601234567890B /* ImageTranslationChannel.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

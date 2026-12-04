@@ -4,6 +4,7 @@ import FlutterMacOS
 class MainFlutterWindow: NSWindow {
   private var appPrivacyChannel: AppPrivacyChannel?
   private var webViewCookieChannel: WebViewCookieChannel?
+  private var imageTranslationChannel: ImageTranslationChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController.init()
@@ -21,6 +22,10 @@ class MainFlutterWindow: NSWindow {
       messenger: flutterViewController.engine.binaryMessenger
     )
     webViewCookieChannel?.register()
+    imageTranslationChannel = ImageTranslationChannel(
+      messenger: flutterViewController.engine.binaryMessenger
+    )
+    imageTranslationChannel?.register()
 
     super.awakeFromNib()
   }
